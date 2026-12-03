@@ -96,6 +96,40 @@ SERVER_PROBLEMS = {
 }
 SERVER_INFER_MS = re.compile(r"Inference time: ([\d.]+)ms")
 
+# Runs openpi's main.py unmodified on a subset of a suite's tasks (--tasks), for one container per
+# task. main.py looks up get_benchmark_dict() at call time, so the suite it gets back lists only
+# the chosen tasks. Episodes stay identical to a full run: main.py creates each task's environment
+# with env.seed(seed), which in LIBERO is np.random.seed(seed), so no random state carries over from
+# earlier tasks. Splitting a task's trials would not be identical: earlier trials consume it.
+TASK_SUBSET_RUNNER = r'''
+import runpy, sys
+tasks = [int(index) for index in sys.argv[1].split(",")]
+main_path = sys.argv[2]
+sys.argv = [main_path, *sys.argv[3:]]
+from libero.libero import benchmark
+full_benchmark_dict = benchmark.get_benchmark_dict
+
+
+class TaskSubset:
+    def __init__(self, suite):
+        self._suite = suite
+        self.n_tasks = len(tasks)
+
+    def get_task(self, i):
+        return self._suite.get_task(tasks[i])
+
+    def get_task_init_states(self, i):
+        return self._suite.get_task_init_states(tasks[i])
+
+    def __getattr__(self, name):
+        return getattr(self._suite, name)
+
+
+benchmark.get_benchmark_dict = lambda *args, **kwargs: {
+    name: (lambda suite=suite: TaskSubset(suite())) for name, suite in full_benchmark_dict(*args, **kwargs).items()}
+runpy.run_path(main_path, run_name="__main__")
+'''
+
 RENDER_PROBE = r'''
 import json, os, pathlib, sys, time
 started = time.monotonic()
@@ -380,7 +414,12 @@ def _stream(command, log_path, timeout, cwd=None, env=None, on_line=None, stop=N
                 del tail[:-80]
                 print(line, end="", flush=True)
                 if on_line is not None:
-                    on_line(line.rstrip("\n"))
+                    # A failing callback must not stop this thread: it is the only reader of the
+                    # child's output, so the record would end silently while the child kept running.
+                    try:
+                        on_line(line.rstrip("\n"))
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"line handler failed ({type(exc).__name__}: {exc}); continuing")
 
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
@@ -602,10 +641,11 @@ class GpuSampler:
 class EpisodeParser:
     """Follows openpi main.py's log lines and records one entry per finished episode."""
 
-    def __init__(self, suite, episodes_path, on_episode):
+    def __init__(self, suite, episodes_path, on_episode, tasks):
         self.suite = suite
         self.episodes_path = episodes_path
         self.on_episode = on_episode
+        self.tasks = tasks  # suite task index of each task main.py runs, in order
         self.task = None
         self.task_index = -1
         self.task_episode = 0
@@ -628,7 +668,7 @@ class EpisodeParser:
         elif text.startswith("Caught exception:"):
             self.exception = text[len("Caught exception:"):].strip()[:500]
         elif text.startswith("Success:"):
-            episode = {"suite": self.suite, "task_index": self.task_index, "task": self.task,
+            episode = {"suite": self.suite, "task_index": self.tasks[self.task_index], "task": self.task,
                        "trial": self.task_episode, "success": text.split(":", 1)[1].strip() == "True",
                        "exception": self.exception,
                        "seconds": round(time.monotonic() - self.started, 1) if self.started else None}
@@ -657,7 +697,8 @@ class Rollout:
             "started_utc": _now(),
             "pins": {"actquant": ACTQUANT_COMMIT, "openpi": OPENPI_COMMIT, "libero": LIBERO_COMMIT,
                      "serve_policy_sha256": SERVE_POLICY_SHA256, "openpi_main_sha256": OPENPI_MAIN_SHA256},
-            "options": {"model": args.model, "stages": args.stages, "suites": args.suites, "trials_per_task": args.trials,
+            "options": {"model": args.model, "stages": args.stages, "suites": args.suites, "tasks": args.tasks,
+                        "trials_per_task": args.trials,
                         "replan_steps": args.replan_steps, "seed": args.seed, "device": args.device,
                         "gl": args.gl, "work_dir": str(self.work)},
             "host": self._host(),
@@ -1211,7 +1252,8 @@ class Rollout:
         monitor.poll()
         episodes_path = self.output / "episodes.jsonl"
         progress_path = self.output / "progress.json"
-        total_expected = TASKS_PER_SUITE * self.args.trials * len(self.args.suites)
+        tasks = self.args.tasks or list(range(TASKS_PER_SUITE))
+        total_expected = len(tasks) * self.args.trials * len(self.args.suites)
         results = {}
         self.report["stages"]["rollout"]["results"] = results
         progress = {"suites": self.args.suites, "trials_per_task": self.args.trials,
@@ -1220,14 +1262,21 @@ class Rollout:
 
         def write_progress():
             progress["updated_utc"] = _now()
+            text = json.dumps(progress, indent=2) + "\n"
             tmp = progress_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(progress, indent=2) + "\n", encoding="utf-8")
-            tmp.replace(progress_path)
+            try:
+                tmp.write_text(text, encoding="utf-8")
+                tmp.replace(progress_path)
+            except OSError:  # e.g. a network volume that loses the .tmp file; progress is only a summary
+                try:
+                    progress_path.write_text(text, encoding="utf-8")
+                except OSError:
+                    pass
 
         write_progress()
         problems = []
         for suite in self.args.suites:
-            suite_state = {"episodes": 0, "successes": 0, "expected": TASKS_PER_SUITE * self.args.trials}
+            suite_state = {"episodes": 0, "successes": 0, "expected": len(tasks) * self.args.trials}
             progress["by_suite"][suite] = suite_state
             progress["suite"] = suite
 
@@ -1239,7 +1288,7 @@ class Rollout:
                 progress["last_episode"] = episode
                 write_progress()
 
-            parser = EpisodeParser(suite, episodes_path, on_episode)
+            parser = EpisodeParser(suite, episodes_path, on_episode, tasks)
 
             def stop():
                 server_log.poll()
@@ -1254,11 +1303,17 @@ class Rollout:
                 return None
 
             suite_log = ServerLog(log_path)
-            command = [client["python"], client["main"], "--args.task-suite-name", suite,
-                       "--args.num-trials-per-task", self.args.trials, "--args.replan-steps", self.args.replan_steps,
-                       "--args.host", "127.0.0.1", "--args.port", port,
-                       "--args.video-out-path", self.output / "videos" / suite, "--args.seed", self.args.seed]
-            log(f"rollout {suite}: {TASKS_PER_SUITE} tasks x {self.args.trials} trials")
+            command = [client["python"], client["main"]]
+            if self.args.tasks:
+                runner = self.libero_root / "openpi" / "run_tasks.py"
+                runner.write_text(TASK_SUBSET_RUNNER, encoding="utf-8")
+                command = [client["python"], runner, ",".join(map(str, tasks)), client["main"]]
+            command += ["--args.task-suite-name", suite,
+                        "--args.num-trials-per-task", self.args.trials, "--args.replan-steps", self.args.replan_steps,
+                        "--args.host", "127.0.0.1", "--args.port", port,
+                        "--args.video-out-path", self.output / "videos" / suite, "--args.seed", self.args.seed]
+            log(f"rollout {suite}: {len(tasks)} tasks x {self.args.trials} trials"
+                + (f" (tasks {','.join(map(str, tasks))})" if self.args.tasks else ""))
             result = _stream(command, self.output / f"client_{suite}.log", self.args.suite_hours * 3600,
                              cwd=self.output, env=self._client_env(), on_line=parser, stop=stop)
             episodes = parser.episodes
@@ -1305,6 +1360,9 @@ class Rollout:
         if self.args.trials < 50:
             self.deviation("trials", f"{self.args.trials} trial(s) per task (initial states 0-{self.args.trials - 1}) "
                                      "instead of ActQuant's 50; success rates are far less precise.")
+        if self.args.tasks:
+            self.deviation("tasks", f"Tasks {','.join(map(str, tasks))} only, run through run_tasks.py, which "
+                                    "gives main.py a suite listing just those tasks; other runs hold the rest.")
         self.deviation("launcher", "One policy server on one GPU and openpi's main.py with --args.port; "
                                    "ActQuant's run_libero_eval.sh shards tasks over one server per GPU (--args.ports).")
         details = {"results": results, "port": port, "server": server_total, "cpu": monitor.summary(),
@@ -1323,6 +1381,9 @@ def main():
     parser.add_argument("--stages", nargs="+", choices=STAGES, default=list(DEFAULT_STAGES))
     parser.add_argument("--suites", nargs="+", choices=SUITES, default=["libero_spatial"])
     parser.add_argument("--trials", type=int, default=1, help="trials per task (ActQuant uses 50)")
+    parser.add_argument("--tasks", type=lambda text: sorted({int(index) for index in text.split(",")}),
+                        help="comma-separated task indices (0-9) to run, instead of all ten; "
+                             "the episodes are the same as in a full run")
     parser.add_argument("--replan-steps", type=int, default=5)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--port", type=int, default=8000)
@@ -1348,6 +1409,9 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.trials <= 50:
         parser.error("--trials must be between 1 and 50 (LIBERO has 50 initial states per task)")
+    if args.tasks and not all(0 <= index < TASKS_PER_SUITE for index in args.tasks):
+        parser.error(f"--tasks must be indices from 0 to {TASKS_PER_SUITE - 1}")
+
     def on_sigterm(signum, frame):
         raise KeyboardInterrupt
 

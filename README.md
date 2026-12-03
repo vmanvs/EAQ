@@ -46,7 +46,13 @@ references exported from that checkpoint succeeded in 9 and 10 of 10
 solved 10 of 10. On the full `libero_spatial` suite, FP16 also succeeded in
 489 of 500 episodes; paired on the same initial states, the two models
 disagreed 7 times each way (McNemar p = 1.0), so 3-bit quantization costs
-nothing measurable there. `libero_10` is next. See
+nothing measurable there.
+
+As of 2026-12-03, the 3-bit release succeeded in 440 of 500 `libero_10`
+episodes, 88.0% (95% Wilson interval 84.9–90.6%); ActQuant reports 87.2%. Most
+failures fall on two of the ten tasks, which leaves room for the FP16
+comparison, next, to show a difference. Repeating 41 of the episodes changed
+one outcome, so a run-to-run noise floor will be measured alongside. See
 [the reference-model notes](docs/reference-models.md).
 
 ## Cloud validation
@@ -69,9 +75,12 @@ download and run it.
   - [The LIBERO rollout notebook](notebooks/03_libero_rollout.py) ran the
     first successful episodes. Molab's sandboxes reset a few minutes after
     starting, so rollouts moved to Colab. See the [Molab guide](docs/molab.md).
-- **Other options.** `cloud/modal_libero.py` targets Modal's L4 GPUs; it
-  needs a payment method on the Modal account and has not been run. The earlier
-  [Kaggle preflight](docs/kaggle.md) remains available.
+- **LIBERO rollouts: Modal.** `cloud/modal_libero.py` runs the same script on
+  Modal T4s, one container per group of tasks in parallel, so a `libero_10`
+  suite takes about 40 minutes instead of 6 hours. See the
+  [Modal guide](docs/modal.md).
+- **Other options.** The earlier [Kaggle preflight](docs/kaggle.md) remains
+  available.
 
 ## Experimental approach
 

@@ -2,14 +2,15 @@
 
 ActQuant's 3-bit Pi 0.5 release runs closed-loop on LIBERO on a Colab T4 and
 reproduces its reported `libero_spatial` success (489/500, 97.8%; ActQuant
-reports 98.2%). To measure what the 3-bit quantization costs, the same
+reports 98.2%) and `libero_10` success (440/500, 88.0%; ActQuant reports
+87.2%). To measure what the 3-bit quantization costs, the same
 episodes must be run with a higher-precision model on the same runtime: the
 release's unquantized parent (FP16) and a Q8_0 version of it. This document
 records how those references were built, the four problems found along the
 way, the evidence for each, and the first result from the corrected setup. The setup itself is described in
 [the Colab guide](colab.md#reference-models).
 
-## Status (2026-10-30)
+## Status (2026-12-03)
 
 | Item | State |
 | --- | --- |
@@ -17,6 +18,8 @@ way, the evidence for each, and the first result from the corrected setup. The s
 | Export metadata matches the release | Fixed (`action_horizon` 10) and checked automatically |
 | Base checkpoint | **Corrected to `lerobot/pi05_libero_base`**. On the 10 smoke-test scenes, FP16 from it succeeded in 9 and Q8_0 in 10 (section 5) |
 | FP16 against 3-bit, full `libero_spatial` | 489/500 for both; 7 against 7 discordant episodes, p = 1.0 (section 6) |
+| 3-bit release, full `libero_10` | 440/500 (88.0%); ActQuant reports 87.2% (section 7). FP16 not yet run |
+| Repeatability of an episode | 40 of 41 repeated `libero_10` episodes gave the same outcome; one did not (section 7) |
 | fp16 accumulation in ggml's cuBLAS path | Real, but no measurable effect on the corrected FP16 model either. A patch is written but not built, and is not needed for now |
 
 The runs before 2026-10-30 used the wrong base checkpoint, so they do not
@@ -241,10 +244,88 @@ test.
 - **Speed.** pi05 took 496 ms per inference (p50). Episodes averaged 17.0 s,
   and failed ones 33.4 s. The rollout took 2.6 hours.
 
+## 7. The 3-bit release on `libero_10`
+
+The 3-bit release ran all 500 `libero_10` episodes (50 trials per task) on T4s
+with runtime r5. The episodes came from three runs, because the first one
+stopped partway:
+
+| Tasks | Run | Platform |
+| --- | --- | --- |
+| 0–5 | `colab/20261202-183602-t50` | Colab T4, driver 580 |
+| 6–8 | `modal/20261203-073144-t50-actquant-3bpw-libero_10-tasks6-7-8-9` | Modal T4, driver 620 |
+| 9 | `modal/20261203-080303-t50-actquant-3bpw-libero_10-tasks9` | Modal T4, driver 620 |
+
+The combined episodes are in
+`runs/combined/20261203-t50-actquant-3bpw-libero_10/`, with a `sources.json`
+naming each part.
+
+- **Result.** 440/500 = 88.0%, 95% Wilson interval 84.9–90.6%. ActQuant
+  reports 87.2%, inside the interval. No client exceptions or server
+  problems.
+
+| Task | Successes |
+| --- | --- |
+| 0. put both the alphabet soup and the tomato sauce in the basket | 47 |
+| 1. put both the cream cheese box and the butter in the basket | 45 |
+| 2. turn on the stove and put the moka pot on it | **31** |
+| 3. put the black bowl in the bottom drawer of the cabinet and close it | 49 |
+| 4. put the white mug on the left plate and the yellow and white mug on the right plate | 47 |
+| 5. pick up the book and place it in the back compartment of the caddy | 42 |
+| 6. put the white mug on the plate and the chocolate pudding to the right of the plate | **35** |
+| 7. put both the alphabet soup and the cream cheese box in the basket | 49 |
+| 8. put both moka pots on the stove | 50 |
+| 9. put the yellow and white mug in the microwave and close it | 45 |
+| **Total** | **440** |
+
+Tasks 2 and 6 hold 34 of the 60 failures. Unlike `libero_spatial`, this suite
+leaves room for a precision difference to show, and these two tasks are where
+the FP16 comparison has the most to find.
+
+- **Speed.** Successful episodes averaged 37.4 s and failed ones 74.1 s,
+  since a failure runs to the 520-step limit. pi05 took 554 ms per inference
+  (p50) on Colab and 506–523 ms on Modal. On one Colab T4 the suite takes
+  about 6 hours; on Modal, with one container per task, about 40 minutes.
+
+**Why three runs.** The Colab session disappeared after about 4 hours, during
+task 6 ("Connection was lost"), and a new T4 was then refused with "Service
+Unavailable": the account's Colab compute had run out. Tasks 0–5 were complete
+and are kept; the 6 task-6 episodes from that session are dropped, and task 6
+was run again from trial 0, because a task's later trials depend on its
+earlier ones. Tasks 6–9 then ran on Modal T4s, one container per task (see
+[the Modal guide](modal.md)). In the task-9 container, a rename of
+`progress.tmp` to `progress.json` on Modal's network volume failed, which
+killed the thread that reads the client's output; that run recorded 41
+episodes and is excluded. Task 9 was run again after the fix.
+
+Sharding by task is sound because LIBERO reseeds numpy when openpi's `main.py`
+creates each task's environment, so a task's episodes do not depend on which
+tasks ran before it. Two checks:
+
+- **Across platforms.** Task 6's first 6 trials succeeded on both Colab and
+  Modal, and every one took 0.85 times as long on Modal: the same trajectory
+  on a faster CPU.
+- **Same platform, run twice.** The excluded task-9 run and its replacement
+  overlap on trials 0–40. 40 of them gave the same outcome with durations
+  within 10%. **Trial 10 did not:** it failed in 66.7 s the first time and
+  succeeded in 30.3 s the second, on the same GPU type, package and initial
+  state.
+
+So an episode is not exactly repeatable: about 1 in 40 changed outcome with
+nothing changed. Possible sources are GPU kernels whose summation order
+varies between runs, or nondeterminism in the simulator, amplified by the
+closed loop until one run reaches the goal and the other does not. This does
+not invalidate paired comparisons, but it puts a floor under them: some
+discordant pairs between two models come from this noise rather than from
+the models. The floor should be measured directly, by running the same model
+twice on the same episodes, before small differences are read as effects of
+quantization.
+
 ## Runs
 
-All runs are on a Colab T4, `libero_spatial`. The "10 scenes" are trial 0 of
-each of the 10 tasks, the same initial states in every run (`1` = success).
+The runs below are on a Colab T4, `libero_spatial`; the `libero_10` runs are
+in section 7. The "10 scenes" are trial 0 of each of the 10 tasks, the same
+initial states in every run (`1` = success).
 
 | Run | Model | Base | Runtime | 10 scenes | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -288,8 +369,10 @@ memory, the largest processes, GPU memory and the end of `server.log` to
    to 0.012 on the probe (section 5). Revisit if the 500-episode runs show
    FP16 trailing Q8_0.
 4. **Paired comparison.** FP16 on `libero_spatial`: done, 489/500, no
-   difference from the 3-bit release (section 6). Still to run: Q8_0 on
-   `libero_spatial`, then the 3-bit release, FP16 and Q8_0 on `libero_10`,
-   on identical initial states, compared with McNemar's test on the
-   discordant episodes.
-5. **Pin the exports.** Record each export's SHA-256 in `EXPORT_SHA256`.
+   difference from the 3-bit release (section 6). The 3-bit release on
+   `libero_10`: done, 440/500 (section 7). Still to run: FP16 on `libero_10`
+   on T4s, on the same initial states, compared with McNemar's test on the
+   discordant episodes; Q8_0 on both suites is optional.
+5. **Measure the noise floor.** Run one model twice on the same `libero_10`
+   episodes and count how many change outcome (section 7).
+6. **Pin the exports.** Record each export's SHA-256 in `EXPORT_SHA256`.

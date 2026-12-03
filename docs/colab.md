@@ -64,6 +64,7 @@ python3 cloud/colab_libero.py --suites libero_spatial --trials 1
 | --- | --- | --- |
 | `--suites` | `libero_spatial` | Comma-separated suite names, or `all`; run in sequence |
 | `--trials` | 1 | Trials per task; ActQuant uses 50 |
+| `--tasks` | all | Comma-separated task indices, e.g. `6,7,8,9`, to finish a run whose session ended; a task's episodes match a full run's |
 | `--stages` | `runtime,client,server,rollout` | `libero_rollout.py` stages; add `profile` to time inference before the rollout |
 | `--profile-requests` | 20 | Requests per phase of the profile stage |
 | `--model` | `actquant-3bpw` | `actquant-3bpw`, or a reference exported on the VM: `fp16` or `q8` (see [Reference models](#reference-models)) |
@@ -78,6 +79,15 @@ python3 cloud/colab_libero.py --suites libero_spatial --trials 1
 If the local command is interrupted, the run keeps going on the VM. To resume
 watching it, use `--attach <run name>` while the session is still alive. Once
 the session ends, anything not yet downloaded is lost.
+
+A session can also end on Colab's side. On 2026-12-02, a `libero_10` run's
+session disappeared after about 4 hours ("Connection was lost"), and new T4s
+were then refused with "Service Unavailable", which is what Colab answers when
+the account's GPU allowance or compute is used up. The local copies held every
+episode up to the last watch cell. Because LIBERO reseeds at the start of each
+task, the finished tasks can be kept and the rest run with `--tasks`, on Colab
+or [Modal](modal.md); a partly finished task is run again from its first
+trial.
 
 Check `colab sessions` afterwards, and run `colab stop -s eaq-libero` if a
 session is still listed: a session left running counts against the GPU
@@ -138,12 +148,12 @@ GLIBC_2.38 and GLIBCXX_3.4.32, and Colab has 2.39 and 3.4.33.
 | Pin | GPU | Used by |
 | --- | --- | --- |
 | `requirements/actquant-prebuilt.json` | sm_120, RTX PRO 6000 | Molab notebooks 02 and 03 |
-| `requirements/actquant-prebuilt-sm75.json` | sm_75, T4 | `cloud/colab_libero.py` |
-| `requirements/actquant-prebuilt-sm89.json` | sm_89, L4 | `cloud/modal_libero.py` |
+| `requirements/actquant-prebuilt-sm75.json` | sm_75, T4 | `cloud/colab_libero.py`, `cloud/modal_libero.py` (default) |
+| `requirements/actquant-prebuilt-sm89.json` | sm_89, L4 | `cloud/modal_libero.py` with `GPU = "L4"` (release r6, `loadfix` patch only, as r5) |
 
-`cloud/modal_libero.py` runs the same rollout on [Modal](https://modal.com/),
-one L4 container per suite. It needs a Modal account with a payment method and
-has not been run.
+`cloud/modal_libero.py` runs the same rollout on [Modal](https://modal.com/)
+T4s, one container per group of tasks, in parallel. See
+[the Modal guide](modal.md).
 
 ## Observed Colab environment
 
@@ -189,7 +199,9 @@ can produce slightly different pixels from Mesa.
 
 At about 18 s per episode, a full `libero_spatial` suite (500 episodes) takes
 about 2.5 hours, well inside Colab's 12-hour session limit. `libero_10`'s
-tasks are longer, so expect it to take a few times as long.
+episodes are about twice as long (37 s when they succeed, 74 s when they run
+to the step limit), so its suite takes about 6 hours; see
+[the reference-model notes](reference-models.md#7-the-3-bit-release-on-libero_10).
 
 ### Where an inference spends its time
 

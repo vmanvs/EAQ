@@ -139,6 +139,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--suites", default="libero_spatial", help="comma-separated, or 'all' (run in sequence)")
     parser.add_argument("--trials", type=int, default=1, help="trials per task (ActQuant uses 50)")
+    parser.add_argument("--tasks", help="comma-separated task indices (0-9) to run instead of all ten, e.g. to "
+                                        "finish a run whose session died; a task's episodes match a full run")
     parser.add_argument("--stages", default="runtime,client,server,rollout",
                         help="libero_rollout.py stages, comma-separated; add 'profile' to time inference first")
     parser.add_argument("--profile-requests", type=int, default=20, help="requests per phase of the profile stage")
@@ -180,7 +182,8 @@ def main():
         run = args.attach
     else:
         run = (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + f"-t{args.trials}"
-               + ("" if args.model == "actquant-3bpw" else f"-{args.model}"))
+               + ("" if args.model == "actquant-3bpw" else f"-{args.model}")
+               + (f"-tasks{args.tasks.replace(',', '-')}" if args.tasks else ""))
         colab("exec", "-s", args.session, stdin=f"import os\nfor d in ('scripts', 'requirements', 'runs'): "
                                                   f"os.makedirs('{REMOTE}/' + d, exist_ok=True)\n")
         for path in UPLOADS:
@@ -196,6 +199,7 @@ def main():
         rollout_args = ["--model", args.model, *(["--model-cache", DRIVE_CACHE] if args.drive else []),
                         "--stages", *stages, "--profile-requests", str(args.profile_requests),
                         "--suites", *suites, "--trials", str(args.trials), "--suite-hours", str(args.suite_hours),
+                        *(["--tasks", args.tasks] if args.tasks else []),
                         "--client-threads", str(args.client_threads), "--server-threads", str(args.server_threads),
                         "--prebuilt-pin", f"{REMOTE}/requirements/{PIN}",
                         "--toolkit-requirements", f"{REMOTE}/requirements/actquant-cuda-toolkit.txt",
