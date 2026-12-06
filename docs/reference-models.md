@@ -7,10 +7,12 @@ reports 98.2%) and `libero_10` success (440/500, 88.0%; ActQuant reports
 episodes must be run with a higher-precision model on the same runtime: the
 release's unquantized parent (FP16) and a Q8_0 version of it. This document
 records how those references were built, the four problems found along the
-way, the evidence for each, and the first result from the corrected setup. The setup itself is described in
+way, the evidence for each, and the results from the corrected setup: no
+measurable cost on `libero_spatial`, and 4.8 points on `libero_10` (FP16
+464/500, p = 0.005). The setup itself is described in
 [the Colab guide](colab.md#reference-models).
 
-## Status (2026-12-03)
+## Status (2026-12-06)
 
 | Item | State |
 | --- | --- |
@@ -18,7 +20,8 @@ way, the evidence for each, and the first result from the corrected setup. The s
 | Export metadata matches the release | Fixed (`action_horizon` 10) and checked automatically |
 | Base checkpoint | **Corrected to `lerobot/pi05_libero_base`**. On the 10 smoke-test scenes, FP16 from it succeeded in 9 and Q8_0 in 10 (section 5) |
 | FP16 against 3-bit, full `libero_spatial` | 489/500 for both; 7 against 7 discordant episodes, p = 1.0 (section 6) |
-| 3-bit release, full `libero_10` | 440/500 (88.0%); ActQuant reports 87.2% (section 7). FP16 not yet run |
+| 3-bit release, full `libero_10` | 440/500 (88.0%); ActQuant reports 87.2% (section 7) |
+| FP16 against 3-bit, full `libero_10` | **464/500 against 440/500**; 46 against 22 discordant episodes, p = 0.0049, with cautions (section 8) |
 | Repeatability of an episode | 40 of 41 repeated `libero_10` episodes gave the same outcome; one did not (section 7) |
 | fp16 accumulation in ggml's cuBLAS path | Real, but no measurable effect on the corrected FP16 model either. A patch is written but not built, and is not needed for now |
 
@@ -321,10 +324,75 @@ the models. The floor should be measured directly, by running the same model
 twice on the same episodes, before small differences are read as effects of
 quantization.
 
+## 8. FP16 against the 3-bit release on the full `libero_10` suite
+
+FP16 from `pi05_libero_base` ran the same 500 `libero_10` episodes as the
+3-bit release (section 7) on 2026-12-06, in two runs on Colab T4s (driver 580,
+runtime r5):
+
+| Tasks | Run |
+| --- | --- |
+| 0–4 | `colab/20261206-110718-t50-fp16-tasks0-1-2-3-4` |
+| 5–9 | `colab/20261206-141020-t50-fp16-tasks5-6-7-8-9` |
+
+Both are valid, with no client exceptions. The combined episodes are in
+`runs/combined/20261206-t50-fp16-libero_10/`.
+
+- **Result.** FP16 succeeded in 464 of 500 (92.8%, 95% Wilson interval
+  90.2–94.8%); the 3-bit release in 440 (88.0%, 84.9–90.6%).
+- **Paired.** The models disagreed on 68 of the 500 initial states: 46 solved
+  only by FP16 and 22 only by the 3-bit release. Exact McNemar p = 0.0049.
+  The difference is 4.8 points (95% interval 1.6–8.0, normal approximation).
+
+| Task | 3-bit | FP16 | Only 3-bit | Only FP16 |
+| --- | --- | --- | --- | --- |
+| 0. alphabet soup and tomato sauce in the basket | 47 | 50 | 0 | 3 |
+| 1. cream cheese box and butter in the basket | 45 | 50 | 0 | 5 |
+| 2. turn on the stove, moka pot on it | 31 | 42 | 4 | 15 |
+| 3. black bowl in the bottom drawer, close it | 49 | 50 | 0 | 1 |
+| 4. white mug left plate, yellow and white mug right plate | 47 | 46 | 2 | 1 |
+| 5. book in the back compartment of the caddy | 42 | 46 | 2 | 6 |
+| 6. white mug on the plate, pudding to its right | 35 | 43 | 5 | 13 |
+| 7. alphabet soup and cream cheese box in the basket | 49 | 49 | 1 | 1 |
+| 8. both moka pots on the stove | 50 | 47 | 3 | 0 |
+| 9. yellow and white mug in the microwave, close it | 45 | 41 | 5 | 1 |
+| **Total** | **440** | **464** | **22** | **46** |
+
+This is the first measurable cost of the 3-bit quantization in this project;
+`libero_spatial` showed none (section 6). It is not uniform. Tasks 2 and 6,
+the 3-bit release's two weakest, supply 19 of the net 24 episodes, and the
+3-bit release did better on tasks 4, 8 and 9. No single task is conclusive
+after allowing for ten of them.
+
+Three cautions:
+
+- **The platforms are not fully matched.** FP16 ran only on Colab, but the
+  3-bit episodes of tasks 6–9 ran on Modal. Where both models ran on Colab
+  (tasks 0–5) the split is 31 to 8 for FP16 (p = 0.0003); on tasks 6–9 it is
+  15 to 14 (p = 1.0). The tasks differ as well as the platform, so this does
+  not show a platform effect, but it does not rule one out. Running the 3-bit
+  release's tasks 6–9 on Colab would.
+- **Run-to-run noise is poorly known.** One flip in 41 repeated episodes
+  (section 7) gives a rate of 2.4%, with a 95% interval of 0.1–12.9%: between
+  almost none and nearly all of the 68 disagreements. Noise alone should
+  favour neither model, so it does not explain a 46 to 22 split, but it does
+  mean individual disagreements should not be read as effects of
+  quantization.
+- **It applies to these ten tasks.** The test treats episodes as independent
+  and says nothing about how the gap would vary over other tasks.
+
+Other observations:
+
+- **Speed.** pi05 took 475 and 490 ms per inference (p50) in the two runs.
+  Successful episodes averaged 35.9 s and failed ones 71.1 s.
+- **The FP16 export is reproducible.** Both sessions exported it separately,
+  and both files have SHA-256 `a0cd8d8e…feaa0`, the same as the 2026-10-30
+  export behind section 6.
+
 ## Runs
 
 The runs below are on a Colab T4, `libero_spatial`; the `libero_10` runs are
-in section 7. The "10 scenes" are trial 0 of each of the 10 tasks, the same
+in sections 7 and 8. The "10 scenes" are trial 0 of each of the 10 tasks, the same
 initial states in every run (`1` = success).
 
 | Run | Model | Base | Runtime | 10 scenes | Notes |
@@ -351,7 +419,7 @@ On the same 10 scenes:
 - Q8_0 disagreed 4 times.
 
 Ten episodes are enough to show that something is wrong, not to rank models.
-The comparison itself uses 500 paired episodes per suite (section 6).
+The comparison itself uses 500 paired episodes per suite (sections 6 and 8).
 
 **The lost VM.** In `20261003-071712-t1-q8`, the server stage started and the
 run printed nothing more. The Colab kernel stopped answering about 9 minutes
@@ -370,9 +438,11 @@ memory, the largest processes, GPU memory and the end of `server.log` to
    FP16 trailing Q8_0.
 4. **Paired comparison.** FP16 on `libero_spatial`: done, 489/500, no
    difference from the 3-bit release (section 6). The 3-bit release on
-   `libero_10`: done, 440/500 (section 7). Still to run: FP16 on `libero_10`
-   on T4s, on the same initial states, compared with McNemar's test on the
-   discordant episodes; Q8_0 on both suites is optional.
+   `libero_10`: done, 440/500 (section 7). FP16 on `libero_10`: done, 464/500,
+   p = 0.0049 (section 8). Q8_0 on both suites is optional.
 5. **Measure the noise floor.** Run one model twice on the same `libero_10`
-   episodes and count how many change outcome (section 7).
-6. **Pin the exports.** Record each export's SHA-256 in `EXPORT_SHA256`.
+   episodes and count how many change outcome (section 7). Repeating the
+   3-bit release's tasks 6–9 on Colab would also settle the platform question
+   in section 8.
+6. **Pin the exports.** Record each export's SHA-256 in `EXPORT_SHA256`. FP16's
+   is known and reproducible (section 8).

@@ -22,7 +22,8 @@ allocations will be compared with a universal allocation across conditions.
 
 ## Status
 
-Early research development; no quantization results yet.
+Early research development. The cost of an existing 3-bit release has been
+measured on two LIBERO suites; no results yet on precision allocation.
 
 The first feasibility target is the released Pi 0.5 pipeline from
 [ActQuant](https://github.com/arashakb/ActQuant) on LIBERO. ActQuant allocates
@@ -50,10 +51,16 @@ nothing measurable there.
 
 As of 2026-12-03, the 3-bit release succeeded in 440 of 500 `libero_10`
 episodes, 88.0% (95% Wilson interval 84.9–90.6%); ActQuant reports 87.2%. Most
-failures fall on two of the ten tasks, which leaves room for the FP16
-comparison, next, to show a difference. Repeating 41 of the episodes changed
-one outcome, so a run-to-run noise floor will be measured alongside. See
-[the reference-model notes](docs/reference-models.md).
+failures fall on two of the ten tasks. Repeating 41 of the episodes changed
+one outcome, so episodes are not exactly repeatable.
+
+As of 2026-12-06, FP16 succeeded in 464 of the same 500 `libero_10` episodes,
+92.8% (95% Wilson interval 90.2–94.8%). Of the 68 episodes where the models
+disagreed, FP16 won 46 and the 3-bit release 22 (exact McNemar p = 0.005): the
+first measurable cost of 3-bit quantization here, 4.8 points. The gap comes
+mostly from two tasks, and part of the 3-bit run was on a different cloud
+platform, so the next step is to measure run-to-run and platform variation.
+See [the reference-model notes](docs/reference-models.md).
 
 ## Cloud validation
 

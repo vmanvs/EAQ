@@ -36,11 +36,15 @@ CLI drive the same kind of VM, but what keeps it alive differs:
 The Colab CLI runs on Linux and macOS; on Windows, use WSL.
 
 ```bash
-uv tool install google-colab-cli
+uv tool install google-colab-cli --with keyrings.alt
 ```
 
-The first `colab new` opens a Google sign-in. Its token is stored under
-`~/.config/colab-cli/`, outside the repository. No Hugging Face or GitHub token
+The first `colab` command asks for a Google sign-in. Since version 0.8 the CLI
+keeps its token only in the OS keyring. WSL usually has none, and the CLI then
+asks for a sign-in on every command. `keyrings.alt` adds a file-based keyring,
+`~/.local/share/python_keyring/keyring_pass.cfg`, which holds the token
+unencrypted: keep it readable only by you (`chmod 600`). To change accounts,
+run `colab logout` and sign in again; `colab usage` shows the compute balance. No Hugging Face or GitHub token
 is needed: the checkpoint and the runtime release are public.
 
 ## Running
@@ -88,6 +92,16 @@ episode up to the last watch cell. Because LIBERO reseeds at the start of each
 task, the finished tasks can be kept and the rest run with `--tasks`, on Colab
 or [Modal](modal.md); a partly finished task is run again from its first
 trial.
+
+"Connection was lost" does not always mean the session is gone. On 2026-12-06
+the local `colab exec` process printed it and then hung, so the log stopped
+while the run continued on the VM. If `colab sessions` still lists the
+session, kill that `colab exec` process: the script reconnects after 60 s.
+
+On a Google AI Pro account, a second T4 session was refused ("Allocation
+refused") for as long as the first was running, so a suite split with
+`--tasks` ran one half after the other. A T4 used 1.32 compute units per hour;
+a full FP16 `libero_10` suite used about 8.
 
 Check `colab sessions` afterwards, and run `colab stop -s eaq-libero` if a
 session is still listed: a session left running counts against the GPU
