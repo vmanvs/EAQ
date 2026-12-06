@@ -58,9 +58,10 @@ As of 2026-12-06, FP16 succeeded in 464 of the same 500 `libero_10` episodes,
 92.8% (95% Wilson interval 90.2–94.8%). Of the 68 episodes where the models
 disagreed, FP16 won 46 and the 3-bit release 22 (exact McNemar p = 0.005): the
 first measurable cost of 3-bit quantization here, 4.8 points. The gap comes
-mostly from two tasks, and part of the 3-bit run was on a different cloud
-platform, so the next step is to measure run-to-run and platform variation.
-See [the reference-model notes](docs/reference-models.md).
+mostly from two tasks, and the two models did not run on identical machines.
+See [the reference-model notes](docs/reference-models.md). Next is the
+perturbation harness: actuator lag and camera noise, each checked to change
+nothing when set to zero. Run-to-run variation will be measured alongside.
 
 ## Cloud validation
 

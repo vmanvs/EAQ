@@ -366,12 +366,16 @@ after allowing for ten of them.
 
 Three cautions:
 
-- **The platforms are not fully matched.** FP16 ran only on Colab, but the
+- **The machines are not matched.** FP16 ran only on Colab, but the
   3-bit episodes of tasks 6–9 ran on Modal. Where both models ran on Colab
   (tasks 0–5) the split is 31 to 8 for FP16 (p = 0.0003); on tasks 6–9 it is
   15 to 14 (p = 1.0). The tasks differ as well as the platform, so this does
-  not show a platform effect, but it does not rule one out. Running the 3-bit
-  release's tasks 6–9 on Colab would.
+  not show a platform effect, but it does not rule one out. Rerunning the
+  3-bit release's tasks 6–9 on Colab would not settle it, because Colab's
+  machines differ too: the render probe took 44.7 ms per step in the 3-bit run
+  of tasks 0–5, and 64.0 and 45.3 ms in the two FP16 runs. Machine differences
+  are better treated as part of run-to-run noise, by repeating runs and by
+  alternating the models across sessions.
 - **Run-to-run noise is poorly known.** One flip in 41 repeated episodes
   (section 7) gives a rate of 2.4%, with a 95% interval of 0.1–12.9%: between
   almost none and nearly all of the 68 disagreements. Noise alone should
@@ -441,8 +445,9 @@ memory, the largest processes, GPU memory and the end of `server.log` to
    `libero_10`: done, 440/500 (section 7). FP16 on `libero_10`: done, 464/500,
    p = 0.0049 (section 8). Q8_0 on both suites is optional.
 5. **Measure the noise floor.** Run one model twice on the same `libero_10`
-   episodes and count how many change outcome (section 7). Repeating the
-   3-bit release's tasks 6–9 on Colab would also settle the platform question
-   in section 8.
+   episodes and count how many change outcome (section 7). This
+   will be done with the nominal runs of the perturbation study, alternating
+   the models across sessions so that no machine is tied to one model
+   (section 8).
 6. **Pin the exports.** Record each export's SHA-256 in `EXPORT_SHA256`. FP16's
    is known and reproducible (section 8).
