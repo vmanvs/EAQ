@@ -31,8 +31,10 @@ import time
 
 
 REPO = Path(__file__).resolve().parents[1]
-PIN = "actquant-prebuilt-sm75.json"  # the T4 is sm_75
-UPLOADS = ("scripts/libero_rollout.py", "scripts/actquant_build.py", f"requirements/{PIN}",
+# Runtime package per Colab GPU: the T4 is sm_75 (release r5), the L4 sm_89 (r6, same loadfix patch).
+PINS = {"T4": "actquant-prebuilt-sm75.json", "L4": "actquant-prebuilt-sm89.json"}
+UPLOADS = ("scripts/libero_rollout.py", "scripts/actquant_build.py", "scripts/eaq_perturb.py",
+           *(f"requirements/{pin}" for pin in PINS.values()),
            "requirements/actquant-cuda-toolkit.txt", "requirements/libero-client.txt",
            "requirements/libero-server.txt", "requirements/fp16-export.txt")
 REMOTE = "/content/eaq"
@@ -141,6 +143,9 @@ def main():
     parser.add_argument("--trials", type=int, default=1, help="trials per task (ActQuant uses 50)")
     parser.add_argument("--tasks", help="comma-separated task indices (0-9) to run instead of all ten, e.g. to "
                                         "finish a run whose session died; a task's episodes match a full run")
+    parser.add_argument("--lag-ms", type=float, default=0.0, help="actuator lag time constant (ms); 0 = none")
+    parser.add_argument("--camera-noise", type=float, default=0.0, help="camera noise std (0-1 range); 0 = none")
+    parser.add_argument("--noise-seed", type=int, default=0)
     parser.add_argument("--stages", default="runtime,client,server,rollout",
                         help="libero_rollout.py stages, comma-separated; add 'profile' to time inference first")
     parser.add_argument("--profile-requests", type=int, default=20, help="requests per phase of the profile stage")
@@ -156,6 +161,8 @@ def main():
     parser.add_argument("--suite-hours", type=float, default=11.0, help="libero_rollout.py time limit per suite")
     parser.add_argument("--client-threads", type=int, default=1)
     parser.add_argument("--server-threads", type=int, default=1, help="the T4 VM has one physical core")
+    parser.add_argument("--gpu", choices=list(PINS), default="T4",
+                        help="Colab GPU; one comparison must use one GPU type (T4 1.32, L4 2.73 units/h)")
     parser.add_argument("--local-runs", default=str(REPO / "runs" / "colab"))
     args = parser.parse_args()
     if not shutil.which("colab"):
@@ -166,8 +173,9 @@ def main():
     stages = [name.strip() for name in args.stages.split(",") if name.strip()]
     if unknown := [name for name in stages if name not in STAGES]:
         raise SystemExit(f"Unknown stages {unknown}; choose from {', '.join(STAGES)}.")
-    if not (REPO / "requirements" / PIN).is_file():
-        raise SystemExit(f"requirements/{PIN} is missing: build the runtime with cuda_arch=75 and add its pin.")
+    pin = PINS[args.gpu]
+    if not (REPO / "requirements" / pin).is_file():
+        raise SystemExit(f"requirements/{pin} is missing: build the runtime for the {args.gpu} and add its pin.")
     local_runs = Path(args.local_runs)
     local_runs.mkdir(parents=True, exist_ok=True)
 
@@ -175,15 +183,18 @@ def main():
     if args.session not in sessions:
         if args.attach:
             raise SystemExit(f"Session {args.session} is not running; the run on it is lost.")
-        print(f"[local] creating Colab session {args.session} (T4)", flush=True)
-        colab("new", "-s", args.session, "--gpu", "T4")
+        print(f"[local] creating Colab session {args.session} ({args.gpu})", flush=True)
+        colab("new", "-s", args.session, "--gpu", args.gpu)
 
     if args.attach:
         run = args.attach
     else:
         run = (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + f"-t{args.trials}"
                + ("" if args.model == "actquant-3bpw" else f"-{args.model}")
-               + (f"-tasks{args.tasks.replace(',', '-')}" if args.tasks else ""))
+               + ("" if args.gpu == "T4" else f"-{args.gpu.lower()}")
+               + (f"-tasks{args.tasks.replace(',', '-')}" if args.tasks else "")
+               + (f"-lag{args.lag_ms:g}" if args.lag_ms else "")
+               + (f"-noise{args.camera_noise:g}" if args.camera_noise else ""))
         colab("exec", "-s", args.session, stdin=f"import os\nfor d in ('scripts', 'requirements', 'runs'): "
                                                   f"os.makedirs('{REMOTE}/' + d, exist_ok=True)\n")
         for path in UPLOADS:
@@ -200,8 +211,10 @@ def main():
                         "--stages", *stages, "--profile-requests", str(args.profile_requests),
                         "--suites", *suites, "--trials", str(args.trials), "--suite-hours", str(args.suite_hours),
                         *(["--tasks", args.tasks] if args.tasks else []),
+                        "--lag-ms", str(args.lag_ms), "--camera-noise", str(args.camera_noise),
+                        "--noise-seed", str(args.noise_seed),
                         "--client-threads", str(args.client_threads), "--server-threads", str(args.server_threads),
-                        "--prebuilt-pin", f"{REMOTE}/requirements/{PIN}",
+                        "--prebuilt-pin", f"{REMOTE}/requirements/{pin}",
                         "--toolkit-requirements", f"{REMOTE}/requirements/actquant-cuda-toolkit.txt",
                         "--client-requirements", f"{REMOTE}/requirements/libero-client.txt",
                         "--server-requirements", f"{REMOTE}/requirements/libero-server.txt"]

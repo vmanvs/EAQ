@@ -130,6 +130,21 @@ benchmark.get_benchmark_dict = lambda *args, **kwargs: {
 runpy.run_path(main_path, run_name="__main__")
 '''
 
+# Installs eaq_perturb.py's perturbations (actuator lag, camera noise), then runs the next script
+# (main.py or run_tasks.py) in the same process. Used only when a severity is non-zero: nominal
+# runs never pass through it, so they stay byte-for-byte the commands of the M1 baseline.
+PERTURB_RUNNER = r'''
+import json, runpy, sys
+config = json.loads(sys.argv[1])
+target = sys.argv[2]
+sys.argv = [target, *sys.argv[3:]]
+import eaq_perturb  # copied next to this file
+installed = eaq_perturb.install(config["lag_ms"], config["noise_std"], config["noise_seed"])
+print("EAQ_PERTURB " + json.dumps(installed), flush=True)
+runpy.run_path(target, run_name="__main__")
+'''
+PERTURB_MODULE = Path(__file__).resolve().parent / "eaq_perturb.py"
+
 RENDER_PROBE = r'''
 import json, os, pathlib, sys, time
 started = time.monotonic()
@@ -690,6 +705,7 @@ class Rollout:
         self.checkpoint = self.work / CHECKPOINTS[args.model]
         self.deviations = {}
         self.server_process = None
+        self.perturbed = args.lag_ms > 0 or args.camera_noise > 0
         self.report = {
             "schema_version": 1,
             "scope": "LIBERO closed-loop rollouts of ActQuant-Pi05-LIBERO-3bpw through ActQuant's "
@@ -700,10 +716,14 @@ class Rollout:
             "options": {"model": args.model, "stages": args.stages, "suites": args.suites, "tasks": args.tasks,
                         "trials_per_task": args.trials,
                         "replan_steps": args.replan_steps, "seed": args.seed, "device": args.device,
-                        "gl": args.gl, "work_dir": str(self.work)},
+                        "gl": args.gl, "work_dir": str(self.work),
+                        "perturbation": {"lag_ms": args.lag_ms, "camera_noise_std": args.camera_noise,
+                                         "noise_seed": args.noise_seed}},
             "host": self._host(),
             "stages": {},
         }
+        if self.perturbed:
+            self.report["pins"]["eaq_perturb_sha256"] = _sha256(PERTURB_MODULE)
 
     # ------------------------------------------------------------------ helpers
 
@@ -718,8 +738,16 @@ class Rollout:
             cpus = len(os.sched_getaffinity(0))
         except AttributeError:
             cpus = os.cpu_count()
+        cpu_model = None
+        try:  # machines of one GPU type still differ in CPU, which runs the simulator
+            cpu_model = next((line.split(":", 1)[1].strip() for line in
+                              Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines()
+                              if line.startswith("model name")), None)
+        except OSError:
+            pass
         return {"python": sys.version.split()[0], "platform": platform.platform(), "glibc": "-".join(
-            platform.libc_ver()), "cpus": cpus, "gpu": gpu, "uv": _run([self._uv_path() or "uv", "--version"])["output"]}
+            platform.libc_ver()), "cpus": cpus, "cpu_model": cpu_model, "gpu": gpu,
+            "uv": _run([self._uv_path() or "uv", "--version"])["output"]}
 
     @staticmethod
     def _uv_path():
@@ -1308,6 +1336,13 @@ class Rollout:
                 runner = self.libero_root / "openpi" / "run_tasks.py"
                 runner.write_text(TASK_SUBSET_RUNNER, encoding="utf-8")
                 command = [client["python"], runner, ",".join(map(str, tasks)), client["main"]]
+            if self.perturbed:
+                directory = self.libero_root / "openpi"
+                shutil.copy2(PERTURB_MODULE, directory / "eaq_perturb.py")
+                (directory / "run_perturbed.py").write_text(PERTURB_RUNNER, encoding="utf-8")
+                config = {"lag_ms": self.args.lag_ms, "noise_std": self.args.camera_noise,
+                          "noise_seed": self.args.noise_seed}
+                command = [client["python"], directory / "run_perturbed.py", json.dumps(config), *command[1:]]
             command += ["--args.task-suite-name", suite,
                         "--args.num-trials-per-task", self.args.trials, "--args.replan-steps", self.args.replan_steps,
                         "--args.host", "127.0.0.1", "--args.port", port,
@@ -1363,6 +1398,10 @@ class Rollout:
         if self.args.tasks:
             self.deviation("tasks", f"Tasks {','.join(map(str, tasks))} only, run through run_tasks.py, which "
                                     "gives main.py a suite listing just those tasks; other runs hold the rest.")
+        if self.perturbed:
+            self.deviation("perturbation", f"Perturbed with eaq_perturb.py through run_perturbed.py: actuator lag "
+                                           f"tau {self.args.lag_ms:g} ms, camera noise std {self.args.camera_noise:g} "
+                                           f"(seed {self.args.noise_seed}); zero means not installed.")
         self.deviation("launcher", "One policy server on one GPU and openpi's main.py with --args.port; "
                                    "ActQuant's run_libero_eval.sh shards tasks over one server per GPU (--args.ports).")
         details = {"results": results, "port": port, "server": server_total, "cpu": monitor.summary(),
@@ -1385,6 +1424,13 @@ def main():
                         help="comma-separated task indices (0-9) to run, instead of all ten; "
                              "the episodes are the same as in a full run")
     parser.add_argument("--replan-steps", type=int, default=5)
+    parser.add_argument("--lag-ms", type=float, default=0.0,
+                        help="actuator lag: time constant (ms) of a first-order response on the arm's joint "
+                             "torques (eaq_perturb.py); 0 installs nothing")
+    parser.add_argument("--camera-noise", type=float, default=0.0,
+                        help="std of Gaussian noise on both camera images, in units of the 0-1 intensity range; "
+                             "0 installs nothing")
+    parser.add_argument("--noise-seed", type=int, default=0, help="seed of the camera noise stream")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--device", default="CUDA0", help="ggml device for the policy server")
@@ -1411,6 +1457,8 @@ def main():
         parser.error("--trials must be between 1 and 50 (LIBERO has 50 initial states per task)")
     if args.tasks and not all(0 <= index < TASKS_PER_SUITE for index in args.tasks):
         parser.error(f"--tasks must be indices from 0 to {TASKS_PER_SUITE - 1}")
+    if args.lag_ms < 0 or args.camera_noise < 0:
+        parser.error("--lag-ms and --camera-noise must not be negative")
 
     def on_sigterm(signum, frame):
         raise KeyboardInterrupt
